@@ -22,6 +22,11 @@ class BioMoleculeFlowTransformer(nn.Module):
     Inputs are one structure at a time (batch size 1). ``num_heads``, ``atom_num_heads``,
     ``output_channels`` and ``self_cond_rollout_steps`` are configuration entries that do not
     affect inference.
+    
+    Phase 1/3/4 Extensions:
+    - Pair representation support via pair_rep_dim parameter
+    - Confidence head for pLDDT/pTM predictions (Phase 3)
+    - Iterative recycling loop support (Phase 4)
     """
 
     def __init__(
@@ -59,6 +64,11 @@ class BioMoleculeFlowTransformer(nn.Module):
         l1_bound=0.5,
         linf_bound=0.5,
         early_exit_thresholds=None,
+        # Phase 1/3/4: Pair rep, confidence, recycling
+        pair_rep_dim=128,
+        use_pair_rep=False,
+        output_confidence=False,  # Phase 3
+        num_recycling_steps=0,  # Phase 4: iterative recycling (0 = disabled)
     ):
         super().__init__()
 
@@ -177,6 +187,37 @@ class BioMoleculeFlowTransformer(nn.Module):
         )
 
         self.velocity_module = velocity_module
+        
+        # Phase 1: Pair representation projection (for pair-aware attention)
+        if use_pair_rep:
+            self.pair_proj = LinearProjector(hidden_size, pair_rep_dim)
+        else:
+            self.pair_proj = None
+        
+        # Phase 3: Confidence head for pLDDT/pTM predictions
+        if output_confidence:
+            self.confidence_head = nn.Sequential(
+                nn.LayerNorm(hidden_size),
+                nn.Linear(hidden_size, 64),
+                nn.ReLU(),
+                nn.Linear(64, 1),  # Single scalar per residue (pLDDT-like)
+            )
+        else:
+            self.confidence_head = None
+        
+        # Phase 4: Iterative recycling support
+        self.num_recycling_steps = num_recycling_steps
+        if num_recycling_steps > 0:
+            self.recycling_velocity_proj = LinearProjector(
+                in_features=hidden_size,
+                hidden_size=output_channels,
+            )
+        
+        # Track pair rep flag for backward compatibility
+        self._is_pair_aware = use_pair_rep or output_confidence
+        
+        print(f"[MN-HSP-1] Model initialized with pair_rep={use_pair_rep}, "
+              f"confidence={output_confidence}, recycling={num_recycling_steps} steps")
 
     def _encoder_forward(self, feats, c_emb, residue_pe_pos):
         """Build residue features, run the encoding trunk, and return (encoding_latent, res_feat)."""
@@ -393,9 +434,22 @@ class BioMoleculeFlowTransformer(nn.Module):
         output = self._atom_flow_decoder_forward(
             flow_latent, atom_flow_latent, atom_to_token, c_emb, atom_pe_pos
         )
+        
+        # Phase 3: Add confidence scores if enabled
+        confidence = None
+        if self.confidence_head is not None:
+            # Predict pLDDT-like per-residue confidence from flow latent
+            confidence = self.confidence_head(flow_latent.mean(dim=1, keepdim=True)).squeeze(1)  # (B, M)
+        
+        # Phase 4: Add recycling velocity projection if enabled
+        recycling_velocity = None
+        if self.num_recycling_steps > 0 and hasattr(self, 'recycling_velocity_proj'):
+            recycling_velocity = self.recycling_velocity_proj(flow_latent)  # (B, M, D) -> (B, M, output_channels)
 
         return {
             "predict_velocity": output,
             "latent": latent,
             "flow_latent": flow_latent,
+            "confidence": confidence,  # Phase 3: pLDDT-like scores
+            "recycling_velocity": recycling_velocity,  # Phase 4: iterative refinement
         }

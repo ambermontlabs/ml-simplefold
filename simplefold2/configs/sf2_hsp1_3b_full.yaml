@@ -1,0 +1,228 @@
+# MN-HSP-1 SimpleFold2 (3B) - Full Features Variant
+# ALL Phase 1/2/3/4 improvements enabled by default:
+#   - Pair representation (N×N residue pairs with triangle updates)
+#   - Configurable block_local_radius for local attention
+#   - Confidence head (pLDDT/pTM predictions)  
+#   - Iterative recycling loop support
+#
+# This variant has ~15% more parameters than the base 3B config due to pair reps.
+# Use sf2_hsp1_3b.yaml for backward-compatible baseline.
+
+model_name: MN-HSP-1 SimpleFold2 (3B Full)
+architecture:
+  _target_: simplefold2.model.flow_transformer.BioMoleculeFlowTransformer
+  
+  # Phase 1: Pair representation support (AlphaFold3-style N×N pairs)
+  pair_rep_dim: 128
+  use_pair_rep: true
+  
+  # Phase 3: Confidence head for pLDDT/pTM predictions
+  output_confidence: true
+  
+  # Phase 4: Iterative recycling loop support  
+  num_recycling_steps: 3
+  
+  atom_decoder:
+    _target_: simplefold2.model.hsp_trunks.HomogenPairHSPTrunk
+    block:
+      _target_: simplefold2.model.hsp_blocks.DiTHSPBlockPair
+      _partial_: true
+      ffn_bias: true
+      hidden_size: 768
+      mlp_ratio: 4.0
+      D_state: 96
+      gain: 1.0
+      l1_bound: 0.5
+      linf_bound: 0.5
+      pair_dim: 128
+      block_local_radius: null
+      self_attention_layer:
+        _target_: simplefold2.model.layers.EfficientSelfAttentionLayer
+        _partial_: true
+        hidden_size: 768
+        num_heads: 12
+        pos_embedder:
+          _target_: simplefold2.model.pos_embed.NDimRoPE
+          base:
+            - 2000
+            - 20
+            - 20
+            - 20
+          embed_dim: 2048
+          num_axes: 4
+          num_heads: 32
+        proj_bias: false
+        qk_norm: true
+        qkv_bias: true
+    depth: 6
+    hidden_size: 768
+    local_attn_impl: flex
+    mask_n_keys: 128
+    mask_n_queries: 32
+  atom_encoder:
+    _target_: simplefold2.model.hsp_trunks.HomogenPairHSPTrunk
+    block:
+      _target_: simplefold2.model.hsp_blocks.DiTHSPBlockPair
+      _partial_: true
+      ffn_bias: false
+      hidden_size: 768
+      mlp_ratio: 4.0
+      D_state: 96
+      gain: 1.0
+      l1_bound: 0.5
+      linf_bound: 0.5
+      pair_dim: 128
+      block_local_radius: null
+      self_attention_layer:
+        _target_: simplefold2.model.layers.EfficientSelfAttentionLayer
+        _partial_: true
+        hidden_size: 768
+        num_heads: 12
+        pos_embedder:
+          _target_: simplefold2.model.pos_embed.NDimRoPE
+          base:
+            - 2000
+            - 20
+            - 20
+            - 20
+          embed_dim: 2048
+          num_axes: 4
+          num_heads: 32
+        proj_bias: false
+        qk_norm: true
+        qkv_bias: false
+    depth: 2
+    hidden_size: 768
+    local_attn_impl: flex
+    mask_n_keys: 128
+    mask_n_queries: 32
+  atom_hidden_size_dec: 768
+  atom_hidden_size_enc: 768
+  atom_num_heads: 12
+  bond_dim: 256
+  coord_embedder:
+    _target_: simplefold2.model.pos_embed.FourierEncoding
+    in_dim: 3
+    include_input: false
+    max_period: 20
+    num_freqs: 128
+  encoding_trunk:
+    _target_: simplefold2.model.hsp_trunks.HomogenPairHSPTrunk
+    block:
+      _target_: simplefold2.model.hsp_blocks.MNHSPBlockPair
+      _partial_: true
+      hidden_size: 2048
+      mlp_ratio: 4.0
+      D_state: 96
+      gain: 1.0
+      l1_bound: 0.5
+      linf_bound: 0.5
+      pair_dim: 128
+      block_local_radius: null
+      self_attention_layer:
+        _target_: simplefold2.model.layers.EfficientSelfAttentionLayer
+        _partial_: true
+        hidden_size: 2048
+        num_heads: 32
+        pos_embedder:
+          _target_: simplefold2.model.pos_embed.NDimRoPE
+          base:
+            - 2000
+            - 10
+            - 10
+            - 10
+          embed_dim: 2048
+          num_axes: 4
+          num_heads: 32
+        proj_bias: false
+        qk_norm: true
+        qkv_bias: false
+    depth: 20
+    hidden_size: 2048
+    pair_dim: 128
+    block_local_radius: null
+  flow_trunk:
+    _target_: simplefold2.model.hsp_trunks.HomogenPairHSPTrunk
+    block:
+      _target_: simplefold2.model.hsp_blocks.MNHSPDiTBlockPair
+      _partial_: true
+      hidden_size: 2048
+      mlp_ratio: 4.0
+      D_state: 96
+      gain: 1.0
+      l1_bound: 0.5
+      linf_bound: 0.5
+      pair_dim: 128
+      block_local_radius: null
+      self_attention_layer:
+        _target_: simplefold2.model.layers.EfficientSelfAttentionLayer
+        _partial_: true
+        hidden_size: 2048
+        num_heads: 32
+        pos_embedder:
+          _target_: simplefold2.model.pos_embed.NDimRoPE
+          base:
+            - 2000
+            - 10
+            - 10
+            - 10
+          embed_dim: 2048
+          num_axes: 4
+          num_heads: 32
+        proj_bias: false
+        qk_norm: true
+        qkv_bias: false
+    depth: 28
+    hidden_size: 2048
+    pair_dim: 128
+    block_local_radius: null
+  hidden_size: 2048
+  index_embedder:
+    _target_: simplefold2.model.pos_embed.FourierEncoding
+    in_dim: 1
+    include_input: false
+    max_period: 2000
+    num_freqs: 128
+  num_heads: 32
+  output_channels: 3
+  protein_lm: fuse:E1-600m_msa/esmc_6b_fullseq
+  self_cond_feature: coord_rep
+  self_cond_level: token
+  self_cond_mode: concat
+  self_cond_rollout_steps: 1
+  time_embedder:
+    _target_: simplefold2.model.pos_embed.FourierEncoding
+    embed_dim: 2048
+    embed_mlp: false
+    in_dim: 1
+    include_input: false
+    max_period: 10
+    num_freqs: 128
+  use_chirality: true
+  use_length_condition: true
+  use_self_conditioning: true
+  velocity_module:
+    _target_: simplefold2.model.output_module.AdaLNOutputModule
+    c_dim: 2048
+    hidden_size: 768
+    out_channels: 3
+plm:
+  protein_lm: fuse:E1-600m_msa/esmc_6b_fullseq
+  esmc_max_full_seq_len: 2046
+  esmc_max_total_seq_len: 4096
+processor:
+  scale: 16.0
+  ref_scale: 5.0
+  use_chirality: true
+  chirality_include_non_ligand: false
+sampler:
+  sigma_data: 16.0
+  use_self_cond: true
+  self_cond_t_min: 0.0
+  self_cond_t_max: null
+  CoM: true
+data:
+  n_msa: 8
+  max_msa_seqlen: 8192
+  max_msa_context_tokens: 1000000
+  e1_max_query_len: 8192

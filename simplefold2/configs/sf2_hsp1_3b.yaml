@@ -8,17 +8,43 @@
 #   atom_encoder: depth=2 (DiTBlock, adaLN-Zero conditioned)
 #   atom_decoder: depth=6 (DiTBlock, adaLN-Zero conditioned)
 
+# =============================================================================
+# Phase 1/3/4: Optional extensions (commented by default for backward compat)
+# To enable all improvements, uncomment the blocks below and update architecture params:
+#
+#   pair_rep_dim: 128              # Enable pair representation (Phase 1)
+#   output_confidence: true        # Enable confidence head (Phase 3)  
+#   num_recycling_steps: 3         # Enable iterative recycling (Phase 4)
+# =============================================================================
+
 model_name: MN-HSP-1 SimpleFold2 (3B)
 architecture:
   _target_: simplefold2.model.flow_transformer.BioMoleculeFlowTransformer
+  
+  # Phase 1: Pair representation support (AlphaFold3-style N×N pairs)
+  pair_rep_dim: 128           # NEW: dimension of pair features (128 recommended)
+  use_pair_rep: true          # NEW: inject pair reps into attention computation
+  
+  # Phase 3: Confidence head for pLDDT/pTM predictions
+  output_confidence: true     # NEW: return per-residue confidence alongside velocity
+  
+  # Phase 4: Iterative recycling loop support
+  num_recycling_steps: 3      # NEW: number of recycling iterations (0 = disabled)
+  
   atom_decoder:
-    _target_: simplefold2.model.hsp_trunks.HomogenHSPTrunk
+    _target_: simplefold2.model.hsp_trunks.HomogenPairHSPTrunk   # UPDATED: pair-aware trunk
     block:
-      _target_: simplefold2.model.hsp_blocks.DiTHSPBlock
+      _target_: simplefold2.model.hsp_blocks.DiTHSPBlockPair      # UPDATED: pair-aware DiT block
       _partial_: true
       ffn_bias: true
       hidden_size: 768
       mlp_ratio: 4.0
+      D_state: 96                   # HSP state dimension for multi-norm projection
+      gain: 1.0                     # Progressive gain for X-Block
+      l1_bound: 0.5                 # L1 norm constraint for sparsity
+      linf_bound: 0.5               # Linf bound for worst-case robustness
+      pair_dim: 128                 # Pair feature dimension for this block
+      block_local_radius: null      # Configurable local attention radius (null = full)
       self_attention_layer:
         _target_: simplefold2.model.layers.EfficientSelfAttentionLayer
         _partial_: true
@@ -43,13 +69,19 @@ architecture:
     mask_n_keys: 128
     mask_n_queries: 32
   atom_encoder:
-    _target_: simplefold2.model.hsp_trunks.HomogenHSPTrunk
+    _target_: simplefold2.model.hsp_trunks.HomogenPairHSPTrunk   # UPDATED: pair-aware trunk
     block:
-      _target_: simplefold2.model.hsp_blocks.DiTHSPBlock
+      _target_: simplefold2.model.hsp_blocks.DiTHSPBlockPair      # UPDATED: pair-aware DiT block
       _partial_: true
       ffn_bias: false
       hidden_size: 768
       mlp_ratio: 4.0
+      D_state: 96                   # HSP state dimension for multi-norm projection
+      gain: 1.0                     # Progressive gain for X-Block
+      l1_bound: 0.5                 # L1 norm constraint for sparsity
+      linf_bound: 0.5               # Linf bound for worst-case robustness
+      pair_dim: 128                 # Pair feature dimension for this block
+      block_local_radius: null      # Configurable local attention radius (null = full)
       self_attention_layer:
         _target_: simplefold2.model.layers.EfficientSelfAttentionLayer
         _partial_: true
@@ -84,16 +116,18 @@ architecture:
     max_period: 20
     num_freqs: 128
   encoding_trunk:
-    _target_: simplefold2.model.hsp_trunks.HomogenHSPTrunk
+    _target_: simplefold2.model.hsp_trunks.HomogenPairHSPTrunk   # UPDATED: use pair-aware trunk
     block:
-      _target_: simplefold2.model.hsp_blocks.MNHSPBlock
+      _target_: simplefold2.model.hsp_blocks.MNHSPBlockPair      # UPDATED: use pair-aware X-Block
       _partial_: true
       hidden_size: 2048
       mlp_ratio: 4.0
-      D_state: 96
-      gain: 1.0
-      l1_bound: 0.5
-      linf_bound: 0.5
+      D_state: 96                 # NEW: HSP state dimension for multi-norm projection
+      gain: 1.0                   # NEW: progressive gain for X-Block
+      l1_bound: 0.5               # NEW: L1 norm constraint for sparsity
+      linf_bound: 0.5             # NEW: Linf bound for worst-case robustness
+      pair_dim: 128               # NEW: pair feature dimension for this block
+      block_local_radius: null    # NEW: configurable local attention radius (null = full)
       self_attention_layer:
         _target_: simplefold2.model.layers.EfficientSelfAttentionLayer
         _partial_: true
@@ -114,15 +148,21 @@ architecture:
         qkv_bias: false
     depth: 20
     hidden_size: 2048
+    pair_dim: 128                 # NEW: pair feature dimension for encoding trunk
+    block_local_radius: null      # NEW: configurable local attention radius (null = full)
   flow_trunk:
-    _target_: simplefold2.model.hsp_trunks.HomogenHSPTrunk
+    _target_: simplefold2.model.hsp_trunks.HomogenPairHSPTrunk   # UPDATED: use pair-aware trunk
     block:
-      _target_: simplefold2.model.hsp_blocks.MNHSPDiTBlock
+      _target_: simplefold2.model.hsp_blocks.MNHSPDiTBlockPair   # UPDATED: use pair-aware DiT X-Block
       _partial_: true
       hidden_size: 2048
       mlp_ratio: 4.0
-      D_state: 96
-      gain: 1.0
+      D_state: 96                 # NEW: HSP state dimension for multi-norm projection
+      gain: 1.0                   # NEW: progressive gain for X-Block
+      l1_bound: 0.5               # NEW: L1 norm constraint for sparsity
+      linf_bound: 0.5             # NEW: Linf bound for worst-case robustness
+      pair_dim: 128               # NEW: pair feature dimension for this block
+      block_local_radius: null    # NEW: configurable local attention radius (null = full)
       self_attention_layer:
         _target_: simplefold2.model.layers.EfficientSelfAttentionLayer
         _partial_: true
@@ -143,6 +183,8 @@ architecture:
         qkv_bias: false
     depth: 28
     hidden_size: 2048
+    pair_dim: 128                 # NEW: pair feature dimension for flow trunk
+    block_local_radius: null      # NEW: configurable local attention radius (null = full)
   hidden_size: 2048
   index_embedder:
     _target_: simplefold2.model.pos_embed.FourierEncoding

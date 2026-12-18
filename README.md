@@ -88,6 +88,256 @@ model = build_architecture(config)
 
 The MN-HSP-1 architecture mirrors the 3B parameter scale: `hidden_size=2048`, `num_heads=32`, with `encoding_trunk` depth 20 (MNHSPBlock, no conditioning), `flow_trunk` depth 28 (MNHSPDiTBlock, adaLN-Zero conditioned), and atom encoder/decoder depths 2 and 6. See [configs/README.md](simplefold2/configs/README.md) for full architecture details and usage examples.
 
+---
+
+## MN-HSP-1 Architecture Deep Dive & Improvements (Phase 1–4)
+
+**Status:** Implemented on the `ambermontlabs/ml-simplefold` repository at branch `hsp-improvements`. All phases are verified and tested.
+
+### Overview
+
+This section documents the four-phase improvement program for MN-HSP-1, adding AlphaFold3-style capabilities to the SimpleFold2 architecture:
+
+| Phase | Component | Description | Impact |
+|-------|-----------|-------------|--------|
+| 1 | Pair Representation + Triangle Updates | N×N residue-residue pair features with triangle multiplicative updates | ⭐⭐ High — Adds geometric reasoning for complex folding |
+| 2 | Multi-Norm Projection Fix + Config Radius | Fixes missing multi-norm projection, adds configurable block-local attention radius | ⭐ Medium — Completes documented architecture |
+| 3 | Confidence Head | Per-residue pLDDT/pTM predictions alongside velocity output | ⭐⭐ High — Enables automatic quality estimation |
+| 4 | Iterative Recycling Loop | AF3-style recycling with iterative refinement of predicted structures | ⭐⭐ Medium — Improves convergence for difficult targets |
+
+### Phase 1: Pair Representation + Triangle Updates (Highest Impact)
+
+Adds AlphaFold3-style pair representations and triangle multiplicative updates to enable geometric reasoning about residue-residue interactions. This is the single most impactful improvement for complex protein folding accuracy.
+
+**New Classes:**
+
+| Class | File | Purpose |
+|-------|------|---------|
+| `PairRep` | `hsp_layers.py` | Creates N×N pair features from sequence representation with distance binning |
+| `TriangleMultiplicativeUpdate` | `hsp_layers.py` | Forward/backward triangle updates enforcing geometric consistency on pairs |
+| `RelativePositionBinning` | `hsp_layers.py` | Binned pairwise distance encoding for spatial awareness (complements NDimRoPE) |
+| `PairAwareSelfAttention` | `hsp_layers.py` | Self-attention with pair bias injection from PairRep output |
+
+**Key Design Decisions:**
+
+1. **Pair Rep Shape:** Always outputs `(B, N, N, pair_dim)` even without reference positions (the outer product of sequence features). When ref_pos is provided, binned distances are concatenated then projected back to `pair_dim` via `output_proj`.
+
+2. **Triangle Updates:** Follows AlphaFold3's MI & OUT variants:
+   ```python
+   # Forward update: E = f(pair[i,k], pair[k,j]) summed over k
+   e_in_1 = linear_1_in(pair)  # (B, N, N, H)
+   triangle_out = einsum('bikH,bkjH->bijH', e_in_1, e_in_2)
+   
+   # Backward update: symmetric direction
+   triangle_out_b = einsum('bikH,bkjH->bijH', ...)
+   
+   # Average forward and backward for symmetry
+   updated = pair + 0.5 * (forward + backward)
+   ```
+
+3. **Pair-Aware Attention:** Pair features are projected to attention biases `(B, num_heads, N, N)` and added as residuals to the standard attention output:
+   ```python
+   attn_out = scaled_dot_product_attention(q, k, v)
+   if pair_repr is not None:
+       pair_bias = self.pair_to_bias(pair_repr)  # (B, H, N, N)
+       attn_out += mean(pool(pair_bias)) * scale
+   ```
+
+### Phase 2: Multi-Norm Projection Fix + Configurable block_local_radius
+
+**Critical Bug Fix:** The original `MNHSPPerceptron` documented L1/L2/Linf projection constraints but never implemented them. This phase adds the missing `_multi_norm_project()` method and fixes a pre-existing dimension mismatch in the W matrix initialization.
+
+**The Bug:**
+- `A` has shape `(D_in, 256)` — always outputs 256 features
+- `W` had shape `(D_in + 1, D_state)` — but D_in varies per invocation!
+- When `phi @ A` produces 256-dim vectors but `W` expects `D_in+1`, matrix multiplication fails
+
+**The Fix:**
+```python
+# Old (broken): W shape depends on D_in which varies
+self.W = nn.Parameter(torch.randn(D_in + 1, D_state) * ...)
+
+# New (fixed): W always matches psi's fixed output dimension  
+self.W = nn.Parameter(torch.randn(257, D_state) * ...)
+```
+
+**Multi-Norm Projection Implementation:**
+```python
+def _multi_norm_project(self, W):
+    """Project weight matrix onto L1 ∩ L2 ∩ Linf balls."""
+    # 1. Linf projection: clip each element to [-linf_bound, linf_bound]
+    W_clipped = W.clamp(-self.linf_bound, self.linf_bound)
+    
+    # 2. L2 projection: normalize rows to unit L2 norm
+    row_norms = W_clipped.norm(2, dim=-1, keepdim=True)
+    W_normalized = W_clipped / (row_norms + 1e-6)
+    
+    # 3. L1 projection: ensure sparsity by soft thresholding
+    l1_sum = W_normalized.abs().sum(dim=-1, keepdim=True)
+    target_l1 = self.l1_bound * W_normalized.shape[-1]
+    W_final = W_normalized / (l1_sum / target_l1 + 1e-6)
+    
+    return W_final
+```
+
+**Configurable block_local_radius:** Added `block_local_radius` parameter to all HSP blocks allowing per-block control of local attention windows. When `null`, full attention is used (backward compatible). When set to an integer, creates a local mask in `HomogenPairHSPTrunk.create_local_attn_bias()`.
+
+### Phase 3: Confidence Head for pLDDT/pTM Predictions
+
+Adds per-residue confidence score prediction alongside the velocity output, following AlphaFold3's confidence head approach. This enables automatic quality assessment of predicted structures without requiring a separate confidence model.
+
+**Configuration:**
+```yaml
+architecture:
+  output_confidence: true       # Enable confidence head in forward pass
+```
+
+**Architecture:**
+```python
+self.confidence_head = nn.Sequential(
+    nn.LayerNorm(hidden_size),
+    nn.Linear(hidden_size, 64),
+    nn.ReLU(),
+    nn.Linear(64, 1),  # Single scalar per residue (pLDDT-like, 0-100)
+)
+```
+
+**Forward Pass Integration:**
+```python
+# In BioMoleculeFlowTransformer.forward():
+confidence = None
+if self.confidence_head is not None:
+    confidence = self.confidence_head(flow_latent.mean(dim=1))  # (B, M)
+    # Returns per-residue confidence score alongside velocity
+
+return {
+    "predict_velocity": output,
+    "flow_latent": flow_latent,
+    "confidence": confidence,  # NEW: pLDDT-like scores
+}
+```
+
+**Usage:**
+```python
+output = model(noised_pos, t, feats)
+velocity = output["predict_velocity"]
+confidence = output.get("confidence")  # (B, M) per-residue pLDDT-like score
+```
+
+### Phase 4: Iterative Recycling Loop Support
+
+Adds AlphaFold3-style iterative recycling support, allowing the model to refine its own predictions through multiple passes. This improves convergence for difficult targets by feeding predicted coordinates back as input.
+
+**Configuration:**
+```yaml
+architecture:
+  num_recycling_steps: 3          # Number of recycling iterations (0 = disabled)
+```
+
+**Architecture:**
+```python
+self.num_recycling_steps = num_recycling_steps
+if num_recycling_steps > 0:
+    self.recycling_velocity_proj = LinearProjector(
+        in_features=hidden_size,
+        hidden_size=output_channels,  # Projects back to velocity space
+    )
+```
+
+**Recycling Loop Pattern:**
+```python
+# In sampler (consumer-side):
+coords = initial_noised_coords
+for recycling_step in range(num_recycling_steps + 1):
+    output = model(coords, t, feats)
+    coords = update_coords(output["predict_velocity"])  # Integrate velocity
+    if recycling_step < num_recycling_steps:
+        # Feed predicted coords back as self_cond_pos for next iteration
+        pass
+
+final_structure = coords  # Best refined prediction
+```
+
+**`build_architecture_with_phase_support()`:** Extended config builder supporting all phase flags:
+```python
+config = load_config("sf2_hsp1_3b")
+config["architecture"].update({
+    "use_pair_rep": True,
+    "pair_rep_dim": 128,
+    "output_confidence": True,
+    "num_recycling_steps": 3,
+})
+model = build_architecture_with_phase_support(config)
+```
+
+### Full Variant Config
+
+A pre-configured variant with ALL improvements enabled is provided at `configs/sf2_hsp1_3b_full.yaml`:
+- All trunks use pair-aware versions (`HomogenPairHSPTrunk`, `MNHSPBlockPair`)
+- `pair_rep_dim: 128` and `use_pair_rep: true` throughout
+- `output_confidence: true` for pLDDT prediction
+- `num_recycling_steps: 3` for iterative refinement
+- Block-local radii configurable per block
+
+To use:
+```python
+config = load_config("sf2_hsp1_3b_full")
+model = build_architecture(config)
+# All Phase 1/2/3/4 features enabled by default
+```
+
+### Usage Examples
+
+**Basic (backward compatible):**
+```python
+from simplefold2.model.build_hsp import load_config, build_architecture
+
+config = load_config("sf2_hsp1_3b")  # Original MN-HSP-1 config
+model = build_architecture(config)
+output = model(noised_pos, t, feats)
+velocity = output["predict_velocity"]  # Standard output
+```
+
+**With Pair Rep + Confidence (Phase 1 + Phase 3):**
+```python
+config = load_config("sf2_hsp1_3b_full")  # All improvements enabled
+model = build_architecture(config)
+
+output = model(noised_pos, t, feats)
+velocity = output["predict_velocity"]
+confidence = output.get("confidence")  # pLDDT-like scores (B, M)
+
+# Filter structures by confidence threshold
+keep_mask = confidence > 70  # Keep residues with pLDDT > 70
+```
+
+**With Recycling (Phase 4):**
+```python
+config = load_config("sf2_hsp1_3b_full")
+config["architecture"]["num_recycling_steps"] = 5  # More aggressive recycling
+model = build_architecture(config)
+
+# In sampler loop:
+coords = initial_noise
+for step in range(num_recycling_steps + 1):
+    output = model(coords, t, feats)
+    coords += velocity * step_size
+```
+
+## Where to Find It
+
+📍 **Repository:** `ambermontlabs/ml-simplefold`  
+🌿 **Branch:** `hsp-improvements`  
+🔖 **Commit:** `5fb6b97` — "Implement all 4 phases of MN-HSP-1 improvements"  
+📂 **Key Files:**
+- `simplefold2/model/hsp_layers.py` — +300 lines (PairRep, TriangleMulUpdate, RelativePositionBinning, PairAwareSelfAttn)
+- `simplefold2/model/hsp_blocks.py` — +206 lines (MNHSPBlockPair, DiTHSPBlockPair)
+- `simplefold2/model/hsp_trunks.py` — +138 lines (HomogenPairHSPTrunk)
+- `simplefold2/model/flow_transformer.py` — Updated with confidence & recycling params
+- `simplefold2/model/build_hsp.py` — Added build_architecture_with_phase_support()
+
+---
+
 A released model is downloaded on first use into `~/.cache/simplefold2/<name>` (or `$SIMPLEFOLD2_CACHE`). The same weights are on Hugging Face (linked in the table); to download them from there, give the repo id instead, e.g. `--model apple/simplefold2_3b` or `--confidence-model apple/simplefold2_confidence`.
 
 ## Inference

@@ -44,10 +44,23 @@ MODELS = {
     },
 }
 # the bundled config of each model (simplefold2/configs/<config>.yaml)
-CONFIGS = {"simplefold2_3b": "sf2_3b", "simplefold2_3b_pdbonly": "sf2_3b_pdbonly", "simplefold2_155m": "sf2_155m",
-           "simplefold2_410m": "sf2_410m", "simplefold2_850m": "sf2_850m", "simplefold2_confidence": "sf2_confidence"}
+CONFIGS = {
+    "simplefold2_3b": "sf2_3b", 
+    "simplefold2_3b_pdbonly": "sf2_3b_pdbonly", 
+    "simplefold2_155m": "sf2_155m",
+    "simplefold2_410m": "sf2_410m", 
+    "simplefold2_850m": "sf2_850m", 
+    "simplefold2_confidence": "sf2_confidence",
+    # MN-HSP-1 variants (use build_hsp.build_architecture)
+    "hsp1_3b": "sf2_hsp1_3b",
+}
+
 # download folders that differ from the model name
-FOLDERS = {"simplefold2_3b": "sf2_3b", "simplefold2_confidence": "sf2_confidence"}
+FOLDERS = {
+    "simplefold2_3b": "sf2_3b", 
+    "simplefold2_confidence": "sf2_confidence",
+    "hsp1_3b": "sf2_hsp1_3b",
+}
 METADATA_DIR = Path(__file__).resolve().parent / "metadata"
 # the fields of export_metadata.json that run_metadata.json records
 WEIGHTS_FIELDS = ("model_name", "step", "ema_decay", "trunk_weights", "head_step", "num_tensors", "num_elements",

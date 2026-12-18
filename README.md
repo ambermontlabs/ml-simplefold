@@ -63,6 +63,31 @@ That is SimpleFold2-3B with its default settings (fp32, 200 sampling steps) on 3
 | [SimpleFold2-155M](https://huggingface.co/apple/simplefold2_155m) | `simplefold2_155m` | 155M | as 3B |
 | [SimpleFold2-Confidence](https://huggingface.co/apple/simplefold2_confidence) | `simplefold2_confidence` (for `--confidence-model`) | 3.5B | trunk of 3B + head trained on its predictions |
 
+### MN-HSP-1 Variants (Experimental)
+
+An **MN-HSP-1** (Multi-Norm Hilbert-Space Perceptron) variant replaces standard DiT/Transformer blocks with multi-norm RKHS X-blocks:
+
+```
+z_l = z_{l-1} + gain_l * [psi(phi_attn), 1] @ W_l
+```
+
+where `psi` is an RKHS expansion (`tanh(clip(x / rms, -5, 5) @ A + b)`) and kernel weights are projected onto the intersection of L1, L2, and Linf balls. This achieves both emergent sparsity (L1 ≈ 7 active features) and worst-case robustness (linf ≤ 0.5) simultaneously — a property no single-norm architecture can match.
+
+| Variant | `--model` | Parameters | Description |
+|---|---|---|---|
+| [MN-HSP-1-3B](simplefold2/configs/README.md) | `hsp1_3b` | 3.3B | Experimental: HSP X-blocks in all trunks, adaLN-Zero flow trunk |
+
+To load an MN-HSP-1 model programmatically:
+
+```python
+from simplefold2.model.build_hsp import load_config, build_architecture
+
+config = load_config("sf2_hsp1_3b")
+model = build_architecture(config)
+```
+
+The MN-HSP-1 architecture mirrors the 3B parameter scale: `hidden_size=2048`, `num_heads=32`, with `encoding_trunk` depth 20 (MNHSPBlock, no conditioning), `flow_trunk` depth 28 (MNHSPDiTBlock, adaLN-Zero conditioned), and atom encoder/decoder depths 2 and 6. See [configs/README.md](simplefold2/configs/README.md) for full architecture details and usage examples.
+
 A released model is downloaded on first use into `~/.cache/simplefold2/<name>` (or `$SIMPLEFOLD2_CACHE`). The same weights are on Hugging Face (linked in the table); to download them from there, give the repo id instead, e.g. `--model apple/simplefold2_3b` or `--confidence-model apple/simplefold2_confidence`.
 
 ## Inference

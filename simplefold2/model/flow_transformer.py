@@ -7,7 +7,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from simplefold2.model.layers import LinearProjector
+from simplefold2.model.hsp_layers import LinearProjector
 from simplefold2.model.plm.dims import PLM_DIMS, parse_protein_lm
 
 
@@ -52,6 +52,13 @@ class BioMoleculeFlowTransformer(nn.Module):
         self_cond_feature="coord_rep",
         self_cond_rollout_steps=1,
         use_chirality=False,
+        # MN-HSP-1 specific parameters
+        mlp_ratio=4.0,
+        D_state=96,
+        gains=None,
+        l1_bound=0.5,
+        linf_bound=0.5,
+        early_exit_thresholds=None,
     ):
         super().__init__()
 
